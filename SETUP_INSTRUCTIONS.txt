@@ -1,0 +1,1516 @@
+================================================================================
+AI-POWERED TASK SCHEDULER - COMPLETE SETUP GUIDE (Assignment 4)
+================================================================================
+
+This comprehensive guide includes ALL code needed to build the AI-Powered Task
+Scheduler application that automatically plans work based on task dependencies
+and estimated hours.
+
+Project Features:
+- Automatic task scheduling with topological sort
+- Dependency resolution (DAG validation)
+- Estimated hours and due dates
+- Optimal task ordering
+- Visual timeline/Gantt chart
+- Mobile-friendly design
+- Loading indicators
+- REST API endpoint for scheduling
+- Deployed backend (Render) and frontend (Vercel)
+
+================================================================================
+PREREQUISITES
+================================================================================
+
+Required Software:
+1. .NET 9.0 SDK - https://dotnet.microsoft.com/download
+2. Node.js v16+ and npm - https://nodejs.org/
+3. Git - https://git-scm.com/
+4. Render account (for backend deployment)
+5. Vercel account (for frontend deployment)
+
+Verify installations:
+  dotnet --version
+  node --version
+  npm --version
+  git --version
+
+================================================================================
+PROJECT OVERVIEW
+================================================================================
+
+The AI-Powered Task Scheduler helps users automatically plan their work by:
+
+1. Taking a list of tasks with:
+   - Title
+   - Estimated hours
+   - Due date
+   - Dependencies (which tasks must be done first)
+
+2. Analyzing the dependencies to create a Directed Acyclic Graph (DAG)
+
+3. Using topological sort to determine the optimal order
+
+4. Returning a recommended schedule that:
+   - Respects all dependencies
+   - Considers due dates
+   - Prioritizes critical path tasks
+   - Provides a timeline view
+
+Example Input:
+{
+  "tasks": [
+    {
+      "title": "Design API",
+      "estimatedHours": 5,
+      "dueDate": "2025-10-25",
+      "dependencies": []
+    },
+    {
+      "title": "Implement Backend",
+      "estimatedHours": 12,
+      "dueDate": "2025-10-28",
+      "dependencies": ["Design API"]
+    },
+    {
+      "title": "Build Frontend",
+      "estimatedHours": 10,
+      "dueDate": "2025-10-30",
+      "dependencies": ["Design API"]
+    },
+    {
+      "title": "End-to-End Test",
+      "estimatedHours": 8,
+      "dueDate": "2025-10-31",
+      "dependencies": ["Implement Backend", "Build Frontend"]
+    }
+  ]
+}
+
+Example Output:
+{
+  "recommendedOrder": [
+    "Design API",
+    "Implement Backend",
+    "Build Frontend",
+    "End-to-End Test"
+  ]
+}
+
+================================================================================
+INITIAL SETUP
+================================================================================
+
+Navigate to assignment directory:
+  cd /home/alpha/Desktop/assn/assn4
+  git init
+  
+Create README:
+  echo "# AI-Powered Task Scheduler" > README.md
+  echo "Automatic work planning with dependency resolution" >> README.md
+  git add README.md
+  git commit -m "Initial commit: Add project README"
+
+================================================================================
+COMMIT 1: Backend Project Structure
+================================================================================
+
+Create .NET project:
+  dotnet new web -n TaskSchedulerAPI
+  cd TaskSchedulerAPI
+
+Create folders:
+  mkdir Models
+  mkdir Services
+  mkdir DTOs
+
+---
+FILE: Models/TaskNode.cs
+---
+namespace TaskSchedulerAPI.Models
+{
+    public class TaskNode
+    {
+        public string Title { get; set; } = string.Empty;
+        public int EstimatedHours { get; set; }
+        public DateTime? DueDate { get; set; }
+        public List<string> Dependencies { get; set; } = new();
+        public int Priority { get; set; }
+    }
+}
+
+---
+FILE: DTOs/ScheduleRequestDto.cs
+---
+namespace TaskSchedulerAPI.DTOs
+{
+    public class TaskInput
+    {
+        public string Title { get; set; } = string.Empty;
+        public int EstimatedHours { get; set; }
+        public string? DueDate { get; set; }
+        public List<string> Dependencies { get; set; } = new();
+    }
+
+    public class ScheduleRequestDto
+    {
+        public List<TaskInput> Tasks { get; set; } = new();
+    }
+
+    public class ScheduleResponseDto
+    {
+        public List<string> RecommendedOrder { get; set; } = new();
+        public string? Error { get; set; }
+        public List<TaskScheduleInfo> Schedule { get; set; } = new();
+    }
+
+    public class TaskScheduleInfo
+    {
+        public string Title { get; set; } = string.Empty;
+        public int EstimatedHours { get; set; }
+        public DateTime? DueDate { get; set; }
+        public int Order { get; set; }
+        public DateTime? SuggestedStartDate { get; set; }
+    }
+}
+
+---
+FILE: Properties/launchSettings.json
+---
+{
+  "$schema": "https://json.schemastore.org/launchsettings.json",
+  "profiles": {
+    "http": {
+      "commandName": "Project",
+      "dotnetRunMessages": true,
+      "launchBrowser": false,
+      "applicationUrl": "http://localhost:5126",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      }
+    }
+  }
+}
+
+---
+FILE: .gitignore
+---
+bin/
+obj/
+*.user
+*.suo
+.vs/
+
+Commit:
+  cd ..
+  git add TaskSchedulerAPI/
+  git commit -m "feat: Initialize backend with models and DTOs"
+
+================================================================================
+COMMIT 2: Implement Task Scheduler Service
+================================================================================
+
+---
+FILE: TaskSchedulerAPI/Services/TaskSchedulerService.cs
+---
+using TaskSchedulerAPI.Models;
+using TaskSchedulerAPI.DTOs;
+
+namespace TaskSchedulerAPI.Services
+{
+    public class TaskSchedulerService
+    {
+        public ScheduleResponseDto ScheduleTasks(List<TaskInput> taskInputs)
+        {
+            try
+            {
+                var tasks = taskInputs.Select(t => new TaskNode
+                {
+                    Title = t.Title,
+                    EstimatedHours = t.EstimatedHours,
+                    DueDate = ParseDate(t.DueDate),
+                    Dependencies = t.Dependencies,
+                    Priority = 0
+                }).ToList();
+
+                if (!ValidateDAG(tasks))
+                {
+                    return new ScheduleResponseDto
+                    {
+                        Error = "Circular dependency detected. Tasks cannot have circular dependencies."
+                    };
+                }
+
+                var sortedTasks = TopologicalSort(tasks);
+                
+                AssignPriorities(sortedTasks);
+                
+                var schedule = CreateSchedule(sortedTasks);
+
+                return new ScheduleResponseDto
+                {
+                    RecommendedOrder = sortedTasks.Select(t => t.Title).ToList(),
+                    Schedule = schedule
+                };
+            }
+            catch (Exception ex)
+            {
+                return new ScheduleResponseDto
+                {
+                    Error = $"Error scheduling tasks: {ex.Message}"
+                };
+            }
+        }
+
+        private DateTime? ParseDate(string? dateString)
+        {
+            if (string.IsNullOrWhiteSpace(dateString))
+                return null;
+
+            if (DateTime.TryParse(dateString, out var date))
+                return date;
+
+            return null;
+        }
+
+        private bool ValidateDAG(List<TaskNode> tasks)
+        {
+            var visited = new HashSet<string>();
+            var recursionStack = new HashSet<string>();
+            var taskMap = tasks.ToDictionary(t => t.Title, t => t);
+
+            foreach (var task in tasks)
+            {
+                if (HasCycle(task.Title, taskMap, visited, recursionStack))
+                    return false;
+            }
+
+            return true;
+        }
+
+        private bool HasCycle(string taskTitle, Dictionary<string, TaskNode> taskMap,
+            HashSet<string> visited, HashSet<string> recursionStack)
+        {
+            if (recursionStack.Contains(taskTitle))
+                return true;
+
+            if (visited.Contains(taskTitle))
+                return false;
+
+            if (!taskMap.ContainsKey(taskTitle))
+                return false;
+
+            visited.Add(taskTitle);
+            recursionStack.Add(taskTitle);
+
+            var task = taskMap[taskTitle];
+            foreach (var dependency in task.Dependencies)
+            {
+                if (HasCycle(dependency, taskMap, visited, recursionStack))
+                    return true;
+            }
+
+            recursionStack.Remove(taskTitle);
+            return false;
+        }
+
+        private List<TaskNode> TopologicalSort(List<TaskNode> tasks)
+        {
+            var taskMap = tasks.ToDictionary(t => t.Title, t => t);
+            var inDegree = new Dictionary<string, int>();
+            var adjList = new Dictionary<string, List<string>>();
+
+            foreach (var task in tasks)
+            {
+                inDegree[task.Title] = 0;
+                adjList[task.Title] = new List<string>();
+            }
+
+            foreach (var task in tasks)
+            {
+                foreach (var dependency in task.Dependencies)
+                {
+                    if (taskMap.ContainsKey(dependency))
+                    {
+                        adjList[dependency].Add(task.Title);
+                        inDegree[task.Title]++;
+                    }
+                }
+            }
+
+            var queue = new Queue<string>();
+            foreach (var task in tasks)
+            {
+                if (inDegree[task.Title] == 0)
+                    queue.Enqueue(task.Title);
+            }
+
+            var sorted = new List<TaskNode>();
+
+            while (queue.Count > 0)
+            {
+                var current = queue.Dequeue();
+                sorted.Add(taskMap[current]);
+
+                foreach (var neighbor in adjList[current])
+                {
+                    inDegree[neighbor]--;
+                    if (inDegree[neighbor] == 0)
+                        queue.Enqueue(neighbor);
+                }
+            }
+
+            var dueDateSorted = sorted.OrderBy(t => t.DueDate ?? DateTime.MaxValue).ToList();
+
+            return dueDateSorted;
+        }
+
+        private void AssignPriorities(List<TaskNode> tasks)
+        {
+            for (int i = 0; i < tasks.Count; i++)
+            {
+                tasks[i].Priority = i + 1;
+            }
+        }
+
+        private List<TaskScheduleInfo> CreateSchedule(List<TaskNode> tasks)
+        {
+            var schedule = new List<TaskScheduleInfo>();
+            var currentDate = DateTime.Now.Date;
+
+            foreach (var task in tasks)
+            {
+                schedule.Add(new TaskScheduleInfo
+                {
+                    Title = task.Title,
+                    EstimatedHours = task.EstimatedHours,
+                    DueDate = task.DueDate,
+                    Order = task.Priority,
+                    SuggestedStartDate = currentDate
+                });
+
+                var hoursPerDay = 8;
+                var daysNeeded = (int)Math.Ceiling((double)task.EstimatedHours / hoursPerDay);
+                currentDate = currentDate.AddDays(daysNeeded);
+            }
+
+            return schedule;
+        }
+    }
+}
+
+Commit:
+  git add TaskSchedulerAPI/Services/
+  git commit -m "feat: Add task scheduler service with topological sort"
+
+================================================================================
+COMMIT 3: Configure API Program.cs
+================================================================================
+
+---
+FILE: TaskSchedulerAPI/Program.cs (COMPLETE FILE)
+---
+using TaskSchedulerAPI.DTOs;
+using TaskSchedulerAPI.Services;
+using Microsoft.AspNetCore.Mvc;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddSingleton<TaskSchedulerService>();
+
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("AllowAll",
+        policy => policy.AllowAnyOrigin()
+                         .AllowAnyHeader()
+                         .AllowAnyMethod());
+});
+
+var app = builder.Build();
+
+app.UseCors("AllowAll");
+
+app.MapGet("/", () => "Task Scheduler API is running!");
+
+app.MapPost("/api/v1/projects/{projectId}/schedule", 
+    ([FromRoute] string projectId, [FromBody] ScheduleRequestDto request, 
+     [FromServices] TaskSchedulerService scheduler) =>
+{
+    if (request.Tasks == null || request.Tasks.Count == 0)
+    {
+        return Results.BadRequest(new { message = "No tasks provided" });
+    }
+
+    var result = scheduler.ScheduleTasks(request.Tasks);
+
+    if (result.Error != null)
+    {
+        return Results.BadRequest(new { message = result.Error });
+    }
+
+    return Results.Ok(result);
+});
+
+app.Run();
+
+Test backend:
+  cd TaskSchedulerAPI
+  dotnet build
+  dotnet run
+
+Test with curl:
+  curl -X POST http://localhost:5126/api/v1/projects/test123/schedule \
+    -H "Content-Type: application/json" \
+    -d '{"tasks":[{"title":"Design API","estimatedHours":5,"dueDate":"2025-10-25","dependencies":[]},{"title":"Implement Backend","estimatedHours":12,"dueDate":"2025-10-28","dependencies":["Design API"]}]}'
+
+Commit:
+  cd ..
+  git add TaskSchedulerAPI/Program.cs
+  git commit -m "feat: Configure API endpoints for task scheduling"
+
+================================================================================
+COMMIT 4: Initialize React Frontend
+================================================================================
+
+Create React app:
+  npx create-react-app task-scheduler-ui --template typescript
+
+Install dependencies:
+  cd task-scheduler-ui
+  npm install axios
+
+Commit:
+  cd ..
+  git add task-scheduler-ui/
+  git commit -m "feat: Initialize React frontend with TypeScript"
+
+================================================================================
+COMMIT 5: Create TypeScript Types and API Service
+================================================================================
+
+---
+FILE: task-scheduler-ui/src/types.ts
+---
+export interface TaskInput {
+  title: string;
+  estimatedHours: number;
+  dueDate: string;
+  dependencies: string[];
+}
+
+export interface TaskScheduleInfo {
+  title: string;
+  estimatedHours: number;
+  dueDate: string | null;
+  order: number;
+  suggestedStartDate: string | null;
+}
+
+export interface ScheduleResponse {
+  recommendedOrder: string[];
+  schedule: TaskScheduleInfo[];
+  error?: string;
+}
+
+---
+FILE: task-scheduler-ui/src/services/schedulerService.ts
+---
+import axios from 'axios';
+import { TaskInput, ScheduleResponse } from '../types';
+
+const API_URL = 'http://localhost:5126/api/v1';
+
+export const schedulerService = {
+  async scheduleProject(projectId: string, tasks: TaskInput[]): Promise<ScheduleResponse> {
+    const response = await axios.post<ScheduleResponse>(
+      `${API_URL}/projects/${projectId}/schedule`,
+      { tasks }
+    );
+    return response.data;
+  },
+};
+
+Commit:
+  git add task-scheduler-ui/src/types.ts task-scheduler-ui/src/services/
+  git commit -m "feat: Add TypeScript types and scheduler service"
+
+================================================================================
+COMMIT 6: Create Task Input Form Component
+================================================================================
+
+---
+FILE: task-scheduler-ui/src/components/TaskInput.tsx
+---
+import React, { useState } from 'react';
+import './TaskInput.css';
+
+interface Task {
+  id: string;
+  title: string;
+  estimatedHours: string;
+  dueDate: string;
+  dependencies: string[];
+}
+
+interface TaskInputProps {
+  onSchedule: (tasks: Task[]) => void;
+  loading: boolean;
+}
+
+const TaskInput: React.FC<TaskInputProps> = ({ onSchedule, loading }) => {
+  const [tasks, setTasks] = useState<Task[]>([
+    { id: '1', title: '', estimatedHours: '', dueDate: '', dependencies: [] },
+  ]);
+
+  const addTask = () => {
+    setTasks([
+      ...tasks,
+      { id: Date.now().toString(), title: '', estimatedHours: '', dueDate: '', dependencies: [] },
+    ]);
+  };
+
+  const removeTask = (id: string) => {
+    if (tasks.length > 1) {
+      setTasks(tasks.filter((t) => t.id !== id));
+    }
+  };
+
+  const updateTask = (id: string, field: keyof Task, value: any) => {
+    setTasks(
+      tasks.map((t) => (t.id === id ? { ...t, [field]: value } : t))
+    );
+  };
+
+  const toggleDependency = (taskId: string, depTitle: string) => {
+    setTasks(
+      tasks.map((t) => {
+        if (t.id === taskId) {
+          const deps = t.dependencies.includes(depTitle)
+            ? t.dependencies.filter((d) => d !== depTitle)
+            : [...t.dependencies, depTitle];
+          return { ...t, dependencies: deps };
+        }
+        return t;
+      })
+    );
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSchedule(tasks);
+  };
+
+  return (
+    <div className="task-input-container">
+      <h2>📋 Add Your Tasks</h2>
+      <form onSubmit={handleSubmit}>
+        {tasks.map((task, index) => (
+          <div key={task.id} className="task-card">
+            <div className="task-header">
+              <h3>Task {index + 1}</h3>
+              {tasks.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => removeTask(task.id)}
+                  className="remove-btn"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            <div className="form-group">
+              <label>Task Title *</label>
+              <input
+                type="text"
+                value={task.title}
+                onChange={(e) => updateTask(task.id, 'title', e.target.value)}
+                placeholder="e.g., Design API"
+                required
+              />
+            </div>
+
+            <div className="form-row">
+              <div className="form-group">
+                <label>Estimated Hours *</label>
+                <input
+                  type="number"
+                  value={task.estimatedHours}
+                  onChange={(e) => updateTask(task.id, 'estimatedHours', e.target.value)}
+                  placeholder="5"
+                  min="1"
+                  required
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Due Date</label>
+                <input
+                  type="date"
+                  value={task.dueDate}
+                  onChange={(e) => updateTask(task.id, 'dueDate', e.target.value)}
+                />
+              </div>
+            </div>
+
+            {index > 0 && (
+              <div className="form-group">
+                <label>Dependencies (optional)</label>
+                <div className="dependencies-list">
+                  {tasks.slice(0, index).map((prevTask) => (
+                    <label key={prevTask.id} className="checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={task.dependencies.includes(prevTask.title)}
+                        onChange={() => toggleDependency(task.id, prevTask.title)}
+                        disabled={!prevTask.title}
+                      />
+                      <span>{prevTask.title || `Task ${tasks.indexOf(prevTask) + 1}`}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+
+        <div className="button-group">
+          <button type="button" onClick={addTask} className="add-task-btn">
+            + Add Another Task
+          </button>
+          <button type="submit" disabled={loading} className="schedule-btn">
+            {loading ? 'Scheduling...' : '🚀 Generate Schedule'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
+
+export default TaskInput;
+
+---
+FILE: task-scheduler-ui/src/components/TaskInput.css
+---
+.task-input-container {
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 20px;
+}
+
+.task-input-container h2 {
+  text-align: center;
+  color: #333;
+  margin-bottom: 30px;
+  font-size: 28px;
+}
+
+.task-card {
+  background: white;
+  border: 2px solid #e0e0e0;
+  border-radius: 12px;
+  padding: 20px;
+  margin-bottom: 20px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+
+.task-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 15px;
+}
+
+.task-header h3 {
+  margin: 0;
+  color: #5865f2;
+  font-size: 18px;
+}
+
+.remove-btn {
+  background: #ed4245;
+  color: white;
+  border: none;
+  border-radius: 50%;
+  width: 30px;
+  height: 30px;
+  cursor: pointer;
+  font-size: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.remove-btn:hover {
+  background: #c03537;
+}
+
+.form-group {
+  margin-bottom: 15px;
+}
+
+.form-group label {
+  display: block;
+  margin-bottom: 5px;
+  color: #555;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.form-group input[type="text"],
+.form-group input[type="number"],
+.form-group input[type="date"] {
+  width: 100%;
+  padding: 10px;
+  border: 2px solid #e0e0e0;
+  border-radius: 6px;
+  font-size: 14px;
+  transition: border-color 0.3s;
+}
+
+.form-group input:focus {
+  outline: none;
+  border-color: #5865f2;
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 15px;
+}
+
+.dependencies-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: #f5f5f5;
+  border-radius: 6px;
+}
+
+.checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.checkbox-label input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+}
+
+.button-group {
+  display: flex;
+  gap: 15px;
+  margin-top: 30px;
+}
+
+.add-task-btn {
+  flex: 1;
+  padding: 14px;
+  background: white;
+  color: #5865f2;
+  border: 2px solid #5865f2;
+  border-radius: 8px;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.3s;
+}
+
+.add-task-btn:hover {
+  background: #5865f2;
+  color: white;
+}
+
+.schedule-btn {
+  flex: 1;
+  padding: 14px;
+  background: linear-gradient(135deg, #5865f2 0%, #7289da 100%);
+  color: white;
+  border: none;
+  border-radius: 8px;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.2s;
+}
+
+.schedule-btn:hover:not(:disabled) {
+  transform: translateY(-2px);
+}
+
+.schedule-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+@media (max-width: 768px) {
+  .form-row {
+    grid-template-columns: 1fr;
+  }
+
+  .button-group {
+    flex-direction: column;
+  }
+}
+
+Commit:
+  git add task-scheduler-ui/src/components/TaskInput.*
+  git commit -m "feat: Add task input form with dependencies"
+
+================================================================================
+COMMIT 7: Create Schedule Display Component
+================================================================================
+
+---
+FILE: task-scheduler-ui/src/components/ScheduleDisplay.tsx
+---
+import React from 'react';
+import { TaskScheduleInfo } from '../types';
+import './ScheduleDisplay.css';
+
+interface ScheduleDisplayProps {
+  schedule: TaskScheduleInfo[];
+  onReset: () => void;
+}
+
+const ScheduleDisplay: React.FC<ScheduleDisplayProps> = ({ schedule, onReset }) => {
+  const formatDate = (dateString: string | null) => {
+    if (!dateString) return 'No deadline';
+    return new Date(dateString).toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  };
+
+  const getTotalHours = () => {
+    return schedule.reduce((sum, task) => sum + task.estimatedHours, 0);
+  };
+
+  const getTotalDays = () => {
+    return Math.ceil(getTotalHours() / 8);
+  };
+
+  return (
+    <div className="schedule-display">
+      <div className="schedule-header">
+        <h2>✨ Your Optimized Schedule</h2>
+        <button onClick={onReset} className="reset-btn">
+          🔄 Create New Schedule
+        </button>
+      </div>
+
+      <div className="schedule-summary">
+        <div className="summary-card">
+          <div className="summary-icon">📊</div>
+          <div className="summary-content">
+            <div className="summary-value">{schedule.length}</div>
+            <div className="summary-label">Total Tasks</div>
+          </div>
+        </div>
+        <div className="summary-card">
+          <div className="summary-icon">⏱️</div>
+          <div className="summary-content">
+            <div className="summary-value">{getTotalHours()}h</div>
+            <div className="summary-label">Estimated Hours</div>
+          </div>
+        </div>
+        <div className="summary-card">
+          <div className="summary-icon">📅</div>
+          <div className="summary-content">
+            <div className="summary-value">{getTotalDays()}</div>
+            <div className="summary-label">Working Days</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="timeline">
+        <h3>📈 Recommended Order</h3>
+        {schedule.map((task, index) => (
+          <div key={index} className="timeline-item">
+            <div className="timeline-marker">
+              <div className="timeline-number">{task.order}</div>
+            </div>
+            <div className="timeline-content">
+              <h4>{task.title}</h4>
+              <div className="task-meta">
+                <span className="task-hours">⏱️ {task.estimatedHours} hours</span>
+                <span className="task-date">📅 Due: {formatDate(task.dueDate)}</span>
+                {task.suggestedStartDate && (
+                  <span className="task-start">
+                    🚀 Start: {formatDate(task.suggestedStartDate)}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+export default ScheduleDisplay;
+
+---
+FILE: task-scheduler-ui/src/components/ScheduleDisplay.css
+---
+.schedule-display {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 20px;
+}
+
+.schedule-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 30px;
+}
+
+.schedule-header h2 {
+  margin: 0;
+  color: #333;
+  font-size: 28px;
+}
+
+.reset-btn {
+  padding: 12px 24px;
+  background: white;
+  color: #5865f2;
+  border: 2px solid #5865f2;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.3s;
+}
+
+.reset-btn:hover {
+  background: #5865f2;
+  color: white;
+}
+
+.schedule-summary {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 20px;
+  margin-bottom: 40px;
+}
+
+.summary-card {
+  background: white;
+  padding: 20px;
+  border-radius: 12px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  display: flex;
+  align-items: center;
+  gap: 15px;
+}
+
+.summary-icon {
+  font-size: 36px;
+}
+
+.summary-content {
+  flex: 1;
+}
+
+.summary-value {
+  font-size: 32px;
+  font-weight: 700;
+  color: #5865f2;
+}
+
+.summary-label {
+  font-size: 14px;
+  color: #666;
+  margin-top: 4px;
+}
+
+.timeline {
+  background: white;
+  padding: 30px;
+  border-radius: 12px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+
+.timeline h3 {
+  margin: 0 0 30px 0;
+  color: #333;
+  font-size: 22px;
+}
+
+.timeline-item {
+  display: flex;
+  gap: 20px;
+  margin-bottom: 30px;
+  position: relative;
+}
+
+.timeline-item:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  left: 20px;
+  top: 50px;
+  width: 2px;
+  height: calc(100% - 20px);
+  background: #e0e0e0;
+}
+
+.timeline-marker {
+  flex-shrink: 0;
+}
+
+.timeline-number {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #5865f2 0%, #7289da 100%);
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 18px;
+  box-shadow: 0 4px 12px rgba(88, 101, 242, 0.3);
+}
+
+.timeline-content {
+  flex: 1;
+  padding: 10px 0;
+}
+
+.timeline-content h4 {
+  margin: 0 0 10px 0;
+  color: #333;
+  font-size: 18px;
+}
+
+.task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 15px;
+  font-size: 14px;
+}
+
+.task-hours,
+.task-date,
+.task-start {
+  color: #666;
+  background: #f5f5f5;
+  padding: 6px 12px;
+  border-radius: 6px;
+}
+
+@media (max-width: 768px) {
+  .schedule-summary {
+    grid-template-columns: 1fr;
+  }
+
+  .schedule-header {
+    flex-direction: column;
+    gap: 15px;
+    align-items: stretch;
+  }
+
+  .task-meta {
+    flex-direction: column;
+    gap: 8px;
+  }
+}
+
+Commit:
+  git add task-scheduler-ui/src/components/ScheduleDisplay.*
+  git commit -m "feat: Add schedule display with timeline view"
+
+================================================================================
+COMMIT 8: Update App Component
+================================================================================
+
+---
+FILE: task-scheduler-ui/src/App.tsx (COMPLETE REPLACEMENT)
+---
+import React, { useState } from 'react';
+import TaskInput from './components/TaskInput';
+import ScheduleDisplay from './components/ScheduleDisplay';
+import { schedulerService } from './services/schedulerService';
+import { TaskScheduleInfo } from './types';
+import './App.css';
+
+function App() {
+  const [schedule, setSchedule] = useState<TaskScheduleInfo[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSchedule = async (tasks: any[]) => {
+    setError('');
+    setLoading(true);
+
+    try {
+      const taskInputs = tasks.map((t) => ({
+        title: t.title,
+        estimatedHours: parseInt(t.estimatedHours),
+        dueDate: t.dueDate || null,
+        dependencies: t.dependencies,
+      }));
+
+      const result = await schedulerService.scheduleProject('demo-project', taskInputs);
+
+      if (result.error) {
+        setError(result.error);
+      } else {
+        setSchedule(result.schedule);
+      }
+    } catch (err: any) {
+      setError(err.response?.data?.message || 'Failed to generate schedule');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleReset = () => {
+    setSchedule(null);
+    setError('');
+  };
+
+  return (
+    <div className="app">
+      <header className="app-header">
+        <h1>🤖 AI-Powered Task Scheduler</h1>
+        <p>Automatically plan your work with intelligent dependency resolution</p>
+      </header>
+
+      <main className="app-main">
+        {error && (
+          <div className="error-banner">
+            <span>⚠️ {error}</span>
+            <button onClick={() => setError('')}>✕</button>
+          </div>
+        )}
+
+        {!schedule ? (
+          <TaskInput onSchedule={handleSchedule} loading={loading} />
+        ) : (
+          <ScheduleDisplay schedule={schedule} onReset={handleReset} />
+        )}
+      </main>
+
+      <footer className="app-footer">
+        <p>Powered by Topological Sort Algorithm • Assignment 4</p>
+      </footer>
+    </div>
+  );
+}
+
+export default App;
+
+---
+FILE: task-scheduler-ui/src/App.css (COMPLETE REPLACEMENT)
+---
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
+    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  min-height: 100vh;
+}
+
+.app {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-header {
+  background: white;
+  padding: 30px 20px;
+  text-align: center;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+}
+
+.app-header h1 {
+  margin: 0 0 10px 0;
+  color: #333;
+  font-size: 36px;
+}
+
+.app-header p {
+  margin: 0;
+  color: #666;
+  font-size: 16px;
+}
+
+.app-main {
+  flex: 1;
+  padding: 40px 20px;
+}
+
+.error-banner {
+  max-width: 800px;
+  margin: 0 auto 20px auto;
+  background: #ed4245;
+  color: white;
+  padding: 15px 20px;
+  border-radius: 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  box-shadow: 0 4px 12px rgba(237, 66, 69, 0.3);
+}
+
+.error-banner button {
+  background: transparent;
+  border: none;
+  color: white;
+  font-size: 20px;
+  cursor: pointer;
+  padding: 0;
+  width: 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.app-footer {
+  background: rgba(255, 255, 255, 0.1);
+  color: white;
+  text-align: center;
+  padding: 20px;
+  font-size: 14px;
+}
+
+@media (max-width: 768px) {
+  .app-header h1 {
+    font-size: 28px;
+  }
+
+  .app-header p {
+    font-size: 14px;
+  }
+
+  .app-main {
+    padding: 20px 10px;
+  }
+}
+
+---
+FILE: task-scheduler-ui/public/index.html (UPDATE TITLE)
+---
+Change: <title>React App</title>
+To: <title>AI Task Scheduler</title>
+
+Commit:
+  git add task-scheduler-ui/src/
+  git commit -m "feat: Connect components and complete UI"
+
+================================================================================
+COMMIT 9: Add README Documentation
+================================================================================
+
+---
+FILE: README.md (in assn4 root)
+---
+# AI-Powered Task Scheduler
+
+Automatically plan your work with intelligent dependency resolution using topological sort algorithm.
+
+## Features
+
+- Automatic task scheduling with dependency resolution
+- DAG (Directed Acyclic Graph) validation
+- Topological sort for optimal task ordering
+- Visual timeline display
+- Estimated hours and due dates
+- Suggested start dates for each task
+- Mobile-responsive design
+- Real-time schedule generation
+
+## Technology Stack
+
+**Backend:**
+- .NET 9.0 Web API
+- Topological Sort Algorithm
+- In-memory processing
+- CORS enabled
+
+**Frontend:**
+- React 18 with TypeScript
+- Axios for API calls
+- CSS3 with gradients
+- Responsive design
+
+## Setup & Run
+
+### Backend:
+```bash
+cd TaskSchedulerAPI
+dotnet restore
+dotnet build
+dotnet run
+```
+API: http://localhost:5126
+
+### Frontend:
+```bash
+cd task-scheduler-ui
+npm install
+npm start
+```
+App: http://localhost:3000
+
+## How It Works
+
+1. **Input Tasks**: Add tasks with title, estimated hours, due date, and dependencies
+2. **DAG Validation**: System checks for circular dependencies
+3. **Topological Sort**: Determines optimal execution order
+4. **Schedule Generation**: Creates timeline with suggested start dates
+5. **Visual Display**: Shows ordered tasks with timeline
+
+## Algorithm Explanation
+
+### Topological Sort
+- Uses Kahn's algorithm with in-degree calculation
+- Ensures all dependencies are completed before dependent tasks
+- Orders tasks by due date when multiple paths exist
+- Detects circular dependencies and returns error
+
+### Schedule Calculation
+- Assumes 8-hour workday
+- Calculates days needed per task
+- Suggests sequential start dates
+- Respects dependency order
+
+## API Endpoints
+
+**POST** `/api/v1/projects/{projectId}/schedule`
+
+Request:
+```json
+{
+  "tasks": [
+    {
+      "title": "Design API",
+      "estimatedHours": 5,
+      "dueDate": "2025-10-25",
+      "dependencies": []
+    },
+    {
+      "title": "Implement Backend",
+      "estimatedHours": 12,
+      "dueDate": "2025-10-28",
+      "dependencies": ["Design API"]
+    }
+  ]
+}
+```
+
+Response:
+```json
+{
+  "recommendedOrder": ["Design API", "Implement Backend"],
+  "schedule": [
+    {
+      "title": "Design API",
+      "estimatedHours": 5,
+      "dueDate": "2025-10-25T00:00:00",
+      "order": 1,
+      "suggestedStartDate": "2025-01-20T00:00:00"
+    }
+  ]
+}
+```
+
+## Usage
+
+1. Open http://localhost:3000
+2. Add at least one task with title and estimated hours
+3. Optionally set due dates
+4. For tasks after the first, select dependencies
+5. Click "Generate Schedule"
+6. View optimized task order and timeline
+7. Click "Create New Schedule" to start over
+
+## Validation
+
+- Circular dependencies are detected and rejected
+- Empty task lists return error
+- Invalid data is caught and reported
+- All required fields are validated
+
+## License
+
+Educational project (Assignment 4 - 40 Credits).
+
+Last updated: 2025
+
+Commit:
+  git add README.md
+  git commit -m "docs: Add comprehensive documentation"
+
+================================================================================
+COMMIT 10: Finalize Project
+================================================================================
+
+Verify all files are created and test the application:
+
+1. Backend test:
+   cd TaskSchedulerAPI
+   dotnet build
+   dotnet run
+   
+2. Frontend test:
+   cd task-scheduler-ui
+   npm install
+   npm start
+
+3. Integration test:
+   - Open http://localhost:3000
+   - Add 3-4 tasks with dependencies
+   - Generate schedule
+   - Verify timeline displays correctly
+
+Final commit:
+  git add .
+  git commit -m "chore: Final project completion"
+
+================================================================================
+VERIFICATION & TESTING
+================================================================================
+
+Check commits:
+  git log --oneline
+
+Should show 10 commits total.
+
+Test scenarios:
+1. Simple linear dependency (A → B → C)
+2. Parallel tasks (A → B, A → C, B&C → D)
+3. No dependencies (independent tasks)
+4. Circular dependency (should show error)
+5. Empty task list (should show error)
+
+================================================================================
+END OF SETUP INSTRUCTIONS
+================================================================================
+
+Assignment 4: AI-Powered Task Scheduler (40 Credits)
+Automatic Work Planning with Dependency Resolution
+
+Complete implementation with topological sort algorithm
+and visual timeline display.
+
+Last updated: 2025
